@@ -248,12 +248,15 @@ func (r *Runner) runOnce(ctx context.Context, opt RunOptions, result *RunResult)
 	parentID := uuid.NewString()
 	messageID := uuid.NewString()
 
-	// 统一把 model 强制为 "auto":对齐参考实现(只通过 system_hints=["picture_v2"]
-	// 区分图像任务),避免 chatgpt-freeaccount / chatgpt-paid 之间的 model slug 差异。
+	// model 字段默认 "auto":图像任务靠 system_hints=["picture_v2"] 区分,
+	// 出图引擎由上游按账号档位自行选择(2026-09-08 起为 Images 2.5),
+	// 不由 model 字段决定。auto 有本项目 HAR(Plus,2026-04)。
+	// - 免费号:一律强制 auto。
+	// - 付费号:后台显式配了非 auto 的 upstream slug 时原样透传。这是扩展点,
+	//   配之前要先抓 HAR —— 2026-09 第三方 HAR 显示浏览器 Images 页发的是
+	//   gpt-5-6 这类文字主 slug,但本项目未实测。
 	upstreamModel := "auto"
 	if opt.UpstreamModel != "" && opt.UpstreamModel != "auto" && !cr.IsFreeAccount() {
-		// 付费账号如果明确传了 upstream slug 且不是 auto,可以尊重用户传入
-		// (但我们现有模型库没有 image 专用 slug,保留扩展点)
 		upstreamModel = opt.UpstreamModel
 	} else if cr.IsFreeAccount() && opt.UpstreamModel != "" && opt.UpstreamModel != "auto" {
 		logger.L().Warn("image: free account requesting premium model, downgrade to auto",

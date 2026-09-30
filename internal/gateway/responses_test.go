@@ -407,3 +407,92 @@ func TestResponsesIgnoredParams(t *testing.T) {
 		t.Error("默认值不该进忽略清单")
 	}
 }
+
+// TestResponsesItemReferenceHintsStoreFalse 覆盖 2026-09 查实的 Vercel AI SDK 行为:
+// openai(id) 默认走 Responses,且把未设置的 store 当成 true,于是第二轮起把带 itemId
+// 的 assistant 文本改写成 item_reference。本网关不留存响应,只能拒绝 ——
+// 但错误文案必须告诉调用方怎么绕过,否则多轮对话"第一轮能用、第二轮必挂"无从排查。
+func TestResponsesItemReferenceHintsStoreFalse(t *testing.T) {
+	param, why := translateErr(t, `{"model":"gpt-5","input":[
+		{"type":"message","role":"user","content":"hi"},
+		{"type":"item_reference","id":"msg_x"}]}`)
+	if param != "input" {
+		t.Fatalf("param = %q", param)
+	}
+	for _, want := range []string{"item_reference", "store=false"} {
+		if !strings.Contains(why, want) {
+			t.Errorf("文案应包含 %q: %q", want, why)
+		}
+	}
+}
+
+// TestResponsesModerationRejected 保证两个端点口径一致:
+// moderation 经 translateResponsesRequest 拷进 chat 请求后由同一套校验拒绝。
+func TestResponsesModerationRejected(t *testing.T) {
+	req := mustTranslate(t, `{"model":"gpt-5","input":"hi","moderation":{"model":"omni-moderation-latest"}}`)
+	if v := validateChatRequest(req); v.RejectParam != "moderation" {
+		t.Fatalf("RejectParam = %q, want moderation", v.RejectParam)
+	}
+}
+
+func TestResponsesPromptCacheParamsSoftIgnored(t *testing.T) {
+	req := mustTranslate(t, `{"model":"gpt-5","input":"hi","prompt_cache_key":"k","prompt_cache_retention":"24h","prompt_cache_options":{"ttl":"30m"}}`)
+	v := validateChatRequest(req)
+	if v.RejectParam != "" {
+		t.Fatalf("不该拒: %q", v.RejectParam)
+	}
+	got := strings.Join(v.Ignored, ",")
+	for _, want := range []string{"prompt_cache_key", "prompt_cache_retention", "prompt_cache_options"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Ignored 缺 %q: %v", want, v.Ignored)
+		}
+	}
+}
+
+// TestResponsesItemReferenceWithoutType 覆盖审查发现:openai-python 的 ItemReference
+// 里 type 是可选的,裸 {"id":"msg_x"} 此前会被当成一条空的 user 消息放行 ——
+// 上一轮内容悄悄丢失,模型答非所问。
+func TestResponsesItemReferenceWithoutType(t *testing.T) {
+	param, why := translateErr(t, `{"model":"gpt-5","input":[
+		{"type":"message","role":"user","content":"hi"},
+		{"id":"msg_x"}]}`)
+	if param != "input" || !strings.Contains(why, "item_reference") {
+		t.Fatalf("param=%q why=%q", param, why)
+	}
+}
+
+// TestResponsesPromptTemplateRejected 覆盖审查发现:prompt(官方可复用提示模板)
+// 此前被静默丢弃,调用方拿到的是没套模板的回答,且没有任何报错。
+func TestResponsesPromptTemplateRejected(t *testing.T) {
+	param, why := translateErr(t, `{"model":"gpt-5","input":"hi","prompt":{"id":"pmpt_1"}}`)
+	if param != "prompt" {
+		t.Fatalf("param = %q, want prompt (why=%s)", param, why)
+	}
+}
+
+// TestResponsesSharesChatParamVerdicts 保证与 chat 同名的参数走同一套判定。
+// 此前 Responses 静默丢弃 top_logprobs,而 chat 端会硬拒 —— 两个端点口径不一致。
+func TestResponsesSharesChatParamVerdicts(t *testing.T) {
+	req := mustTranslate(t, `{"model":"gpt-5","input":"hi","top_logprobs":3}`)
+	if v := validateChatRequest(req); v.RejectParam != "top_logprobs" {
+		t.Errorf("top_logprobs: RejectParam = %q", v.RejectParam)
+	}
+
+	req = mustTranslate(t, `{"model":"gpt-5","input":"hi","service_tier":"flex","safety_identifier":"u1","user":"u1"}`)
+	v := validateChatRequest(req)
+	got := strings.Join(v.Ignored, ",")
+	for _, want := range []string{"service_tier", "safety_identifier"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Ignored 缺 %q: %v", want, v.Ignored)
+		}
+	}
+	if req.User != "u1" {
+		t.Errorf("user 应转交,实际 %q", req.User)
+	}
+}
+
+func TestResponsesPromptNullAllowed(t *testing.T) {
+	if param, why := translateErr(t, `{"model":"gpt-5","input":"hi","prompt":null}`); param != "" {
+		t.Errorf("prompt:null 是默认值,不该拒: %s %s", param, why)
+	}
+}

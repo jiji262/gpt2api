@@ -9,7 +9,7 @@
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev)
 [![Gin](https://img.shields.io/badge/Gin-web-008ECF)](https://gin-gonic.com)
 [![Vue 3](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)](https://vuejs.org)
-[![Tests](https://img.shields.io/badge/tests-279%20passing-success)](#测试)
+[![Tests](https://img.shields.io/badge/tests-296%20passing-success)](#测试)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 </div>
@@ -59,7 +59,7 @@ curl https://your-gateway.com/v1/chat/completions \
 | `POST /v1/chat/completions` | 流式 / 非流式，支持 `stream_options.include_usage` |
 | `POST /v1/responses` | 无状态转译垫片（应对按模型名硬路由到 Responses 的客户端） |
 | `GET /v1/models`、`GET /v1/models/{id}` | 按 Key 白名单过滤，稳定排序 |
-| `POST /v1/images/generations` | 文生图、图生图，`url` / `b64_json` 两种返回 |
+| `POST /v1/images/generations` | 文生图、图生图；不传 `response_format` 时同时返回 `url` 与 `b64_json` |
 | `POST /v1/images/edits` | 多图参考 |
 | `GET /v1/images/tasks/{id}` | 异步任务查询（项目扩展） |
 
@@ -88,13 +88,13 @@ curl https://your-gateway.com/v1/chat/completions \
 
 | 档 | 行为 | 例子 |
 |---|---|---|
-| **硬拒** | `400` + `error.param` 指向字段 + 说明为什么做不到 | `tools`、`response_format: json_schema`、`n>1`、`stop`、`seed`、`logprobs` |
+| **硬拒** | `400` + `error.param` 指向字段 + 说明为什么做不到 | `tools`、`response_format: json_schema`、`n>1`、`stop`、`seed`、`moderation` |
 | **软忽略** | `200`，响应头 `X-Gateway-Ignored-Params` 列出 | `temperature`、`top_p`、`store`、`metadata` |
 | **别名** | 静默映射到等价字段 | `max_completion_tokens` → `max_tokens` |
 
 判定用的是**语义有值**，不是字段存在 —— 真实客户端会无条件带上
 `"tools":[]`、`"stop":null`、`"n":1`，按 presence 判断会把正常请求全拒掉。
-有 34 个用例专门固化这一点。
+有 36 个用例专门固化这一点。
 
 其他协议细节：
 
@@ -334,11 +334,12 @@ cd web && npm install && npm run dev   # 默认代理到 localhost:8080
 
 ### 动手前先读
 
-`docs/spec/` 下有三份文件，记的都是这个项目**特有的坑**，不是通用规范：
+`docs/spec/` 下有四份文件，记的都是这个项目**特有的坑**，不是通用规范：
 
-- [`conventions.md`](docs/spec/conventions.md) — 12 条约定，每条都写了踩过什么坑
+- [`conventions.md`](docs/spec/conventions.md) — 14 条约定，每条都写了踩过什么坑
 - [`pricing.md`](docs/spec/pricing.md) — 计费换算口径的唯一真源
 - [`vision.md`](docs/spec/vision.md) — 图片输入为什么默认关，以及怎么验证
+- [`model-catalog.md`](docs/spec/model-catalog.md) — 模型换代时怎么判断 slug 还能不能用、怎么启用新 slug
 
 最容易踩的三个：
 
@@ -355,7 +356,7 @@ cd web && npm install && npm run dev   # 默认代理到 localhost:8080
 go test ./... -race
 ```
 
-279 个用例，覆盖协议形状、流式事件序列、计费退款路径、限流分桶、
+296 个用例，覆盖协议形状、流式事件序列、计费退款路径、限流分桶、
 SSRF 防护、路由挂载。
 
 测试注释写的是"**为什么**"而不是"测什么"：
@@ -378,8 +379,12 @@ ChatGPT 账号才能验证，CI 里没有。
 <summary><b>有 SSE 事件但正文是空的</b></summary>
 
 上游把请求判成了"非标准客户端"，下发一条隐藏的空 system message 静默拒绝。
-常见原因：payload 形状不对、模型 slug 是裸品牌名（`gpt-5` 而不是灰度号 `gpt-5-3`）、
+常见原因：payload 形状不对、模型 slug 是裸品牌名或已从网页版退役的旧灰度号、
 免费账号请求了高级模型。
+
+网页版模型大约每 1–2 个月换代一次。付费号突然大面积出现这个错误时，
+先抓一次 HAR 看浏览器现在发的 slug，再到后台改 `upstream_model_slug`，
+步骤见 [`docs/spec/model-catalog.md`](docs/spec/model-catalog.md)。
 
 网关会把这种情况判为 `upstream_empty_output`，返回 502 并**全额退款**，
 不会把运维提示当正文返回给你。
@@ -405,6 +410,10 @@ Vercel AI SDK 的 `openai('id')` 默认就是 Responses。
 本项目提供了无状态转译垫片，直接能用。但 `previous_response_id`、
 `conversation`、`background` 这些依赖服务端状态的字段会明确拒绝 ——
 网关不留存响应，假装支持只会给出错误结果。
+
+**Vercel AI SDK 多轮对话**（`useChat`，或把 `response.messages` 回传）必须设
+`providerOptions: { openai: { store: false } }`。否则 SDK 从第二轮起会把上一轮回复
+改写成 `item_reference`，每一轮都会被拒。
 </details>
 
 <details>

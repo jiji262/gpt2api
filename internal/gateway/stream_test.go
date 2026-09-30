@@ -409,3 +409,13 @@ func TestResponseMessageHasProtocolKeys(t *testing.T) {
 		t.Errorf("choice 缺 logprobs 键: %s", w.Body.String())
 	}
 }
+
+// TestSilentRejectionMessageMentionsRetiredModel 覆盖 2026-09 的模型退役潮:
+// o3 于 2026-08-26 从 ChatGPT 退役、GPT-5.5 将于 2026-10-14 退役。
+// 此前静默拒绝的兜底文案只提"限流 / 内容审核",运维会往完全错误的方向排查。
+func TestSilentRejectionMessageMentionsRetiredModel(t *testing.T) {
+	msg := emptyReplyMessage(false, true)
+	if !strings.Contains(msg, "下线") {
+		t.Errorf("付费号静默拒绝的文案应提示模型可能已下线: %q", msg)
+	}
+}

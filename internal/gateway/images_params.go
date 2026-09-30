@@ -94,12 +94,10 @@ func applyImageDefaults(r *ImageGenRequest) {
 	if r.Size == "" || lower(r.Size) == "auto" {
 		r.Size = defaultImageSize
 	}
-	// 归一成小写:校验用 lower() 放行,而下游是 == "b64_json" 精确比较。
+	// 归一成小写:校验用 lower() 放行,而下游是精确比较。
 	// 不归一的话 "B64_JSON" 会通过校验然后静默返回 url。
+	// 缺省保持为空,不补成 url —— 空值的含义见 imageFields。
 	r.ResponseFormat = lower(r.ResponseFormat)
-	if r.ResponseFormat == "" {
-		r.ResponseFormat = "url"
-	}
 	if r.Background == "" {
 		r.Background = "auto"
 	}
@@ -108,6 +106,22 @@ func applyImageDefaults(r *ImageGenRequest) {
 	}
 	if r.Quality == "" {
 		r.Quality = "auto"
+	}
+}
+
+// imageFields 决定响应里填 url、b64_json 中的哪些。rf 必须已归一成小写。
+//
+// 缺省时两者都给:官方 GPT 图像模型不接受 response_format,缺省只回 b64_json,
+// Vercel AI SDK 对 gpt-image-* 从不发 response_format 且 schema 强制要 b64_json;
+// 而 Open WebUI 与自家在线体验一直按 url 读。只给一种,总有一边跑不通。
+func imageFields(rf string) (wantURL, wantB64 bool) {
+	switch rf {
+	case "url":
+		return true, false
+	case "b64_json":
+		return false, true
+	default:
+		return true, true
 	}
 }
 

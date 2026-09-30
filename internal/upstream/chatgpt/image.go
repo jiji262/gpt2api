@@ -35,7 +35,7 @@ import (
 // ImageConvOpts 是图像会话的入参。
 type ImageConvOpts struct {
 	Prompt         string          // 用户提示词(已处理完的,含可选 CLARITY_SUFFIX)
-	UpstreamModel  string          // 默认 "gpt-5-3"
+	UpstreamModel  string          // 默认 "auto"
 	ConvID         string          // 复用会话时填,空则新建
 	ParentMsgID    string          // 复用会话时从 GetConversationHead 取;新会话随机
 	MessageID      string          // 可选,留空自动生成

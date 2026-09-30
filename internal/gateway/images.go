@@ -92,7 +92,7 @@ type ImageGenRequest struct {
 	Upscale string `json:"upscale,omitempty"`
 }
 
-// ImageGenData 单张图响应。b64_json 与 url 二选一,由 response_format 决定。
+// ImageGenData 单张图响应。填哪些字段由 response_format 决定,缺省时两者都有(见 imageFields)。
 type ImageGenData struct {
 	URL           string `json:"url,omitempty"`
 	B64JSON       string `json:"b64_json,omitempty"`
@@ -317,26 +317,15 @@ func (h *ImagesHandler) ImageGenerations(c *gin.Context) {
 
 	// 9) 响应:URL 统一走自家代理,防止 chatgpt.com estuary/content 防盗链
 	out := newImageGenResponse(&req, time.Now().Unix(), taskID)
-	for i := range res.SignedURLs {
-		d := ImageGenData{}
-		if i < len(res.FileIDs) {
-			d.FileID = strings.TrimPrefix(res.FileIDs[i], "sed:")
-		}
-		if req.ResponseFormat == "b64_json" {
-			body, err := h.loadImageBytes(c.Request.Context(), taskID, i)
-			if err != nil {
-				logger.L().Warn("b64_json 取字节失败",
-					zap.Error(err), zap.String("task_id", taskID), zap.Int("idx", i))
-				openAIError(c, http.StatusBadGateway, "image_fetch_failed",
-					"图片已生成但读取字节失败,可改用 response_format=url 重试:"+err.Error())
-				return
-			}
-			d.B64JSON = base64.StdEncoding.EncodeToString(body)
-		} else {
-			d.URL = h.imageURL(c, taskID, i)
-		}
-		out.Data = append(out.Data, d)
+	data, err := h.buildImageData(c, imageBatch{
+		TaskID: taskID, FileIDs: res.FileIDs, Count: len(res.SignedURLs), Format: req.ResponseFormat,
+	})
+	if err != nil {
+		openAIError(c, http.StatusBadGateway, "image_fetch_failed",
+			"图片已生成但读取字节失败,可改用 response_format=url 重试:"+err.Error())
+		return
 	}
+	out.Data = data
 	c.JSON(http.StatusOK, out)
 }
 
@@ -891,27 +880,68 @@ func (h *ImagesHandler) ImageEdits(c *gin.Context) {
 	}
 
 	out := newImageGenResponse(&req, time.Now().Unix(), taskID)
-	for i := range res.SignedURLs {
-		d := ImageGenData{}
-		if i < len(res.FileIDs) {
-			d.FileID = strings.TrimPrefix(res.FileIDs[i], "sed:")
-		}
-		if req.ResponseFormat == "b64_json" {
-			body, err := h.loadImageBytes(c.Request.Context(), taskID, i)
-			if err != nil {
-				logger.L().Warn("b64_json 取字节失败",
-					zap.Error(err), zap.String("task_id", taskID), zap.Int("idx", i))
-				openAIError(c, http.StatusBadGateway, "image_fetch_failed",
-					"图片已生成但读取字节失败,可改用 response_format=url 重试:"+err.Error())
-				return
-			}
-			d.B64JSON = base64.StdEncoding.EncodeToString(body)
-		} else {
-			d.URL = h.imageURL(c, taskID, i)
-		}
-		out.Data = append(out.Data, d)
+	data, err := h.buildImageData(c, imageBatch{
+		TaskID: taskID, FileIDs: res.FileIDs, Count: len(res.SignedURLs), Format: req.ResponseFormat,
+	})
+	if err != nil {
+		openAIError(c, http.StatusBadGateway, "image_fetch_failed",
+			"图片已生成但读取字节失败,可改用 response_format=url 重试:"+err.Error())
+		return
 	}
+	out.Data = data
 	c.JSON(http.StatusOK, out)
+}
+
+// imageBatch 是一次出图结果里组装响应所需的信息。
+type imageBatch struct {
+	TaskID  string
+	FileIDs []string
+	Count   int
+	Format  string // 已归一的 response_format,空表示缺省
+}
+
+// hdrMissingFields 列出因降级而没能填上的响应字段。
+const hdrMissingFields = "X-Gateway-Missing-Fields"
+
+// buildImageData 按 response_format 组装每张图的响应项。
+//
+// 显式要 b64_json 却取不到字节时返回错误,由调用方回 502。
+// 缺省模式下取不到只丢掉 b64_json、url 照给,并用响应头说明:
+// 不能因为调用方没点名要的附加字段,把已经扣费成功的请求变成 502。
+func (h *ImagesHandler) buildImageData(c *gin.Context, b imageBatch) ([]ImageGenData, error) {
+	wantURL, wantB64 := imageFields(b.Format)
+	out := make([]ImageGenData, 0, b.Count)
+	missingB64 := false
+	for i := 0; i < b.Count; i++ {
+		d := ImageGenData{}
+		if i < len(b.FileIDs) {
+			d.FileID = strings.TrimPrefix(b.FileIDs[i], "sed:")
+		}
+		if wantURL {
+			d.URL = h.imageURL(c, b.TaskID, i)
+		}
+		if wantB64 {
+			body, err := h.loadImageBytes(c.Request.Context(), b.TaskID, i)
+			switch {
+			case err == nil:
+				d.B64JSON = base64.StdEncoding.EncodeToString(body)
+			case !wantURL:
+				// 此时已结算、usage 记成功,客户端却收到 502 —— 必须留下对账线索。
+				logger.L().Warn("显式 b64_json 取字节失败",
+					zap.Error(err), zap.String("task_id", b.TaskID), zap.Int("idx", i))
+				return nil, err
+			default:
+				missingB64 = true
+				logger.L().Warn("缺省模式取 b64_json 字节失败,仅返回 url",
+					zap.Error(err), zap.String("task_id", b.TaskID), zap.Int("idx", i))
+			}
+		}
+		out = append(out, d)
+	}
+	if missingB64 {
+		c.Header(hdrMissingFields, "b64_json")
+	}
+	return out, nil
 }
 
 // hasMaskField 判断 multipart 里是否带了 mask 文件。

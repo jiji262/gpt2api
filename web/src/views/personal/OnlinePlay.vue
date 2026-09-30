@@ -51,7 +51,10 @@ onMounted(async () => {
       ? m.items
       : m.items.filter((x) => x.type !== 'chat')
     const firstChat = m.items.find((x) => x.type === 'chat')
-    const firstImage = m.items.find((x) => x.type === 'image')
+    // 优先 gpt-image-2:模型列表按 id 排序,旧种子 gpt-image-1(别名)id 更小会排在前面。
+    const firstImage =
+      m.items.find((x) => x.type === 'image' && x.slug === 'gpt-image-2') ??
+      m.items.find((x) => x.type === 'image')
     if (firstChat) selectedChatModel.value = firstChat.slug
     if (firstImage) selectedImageModel.value = firstImage.slug
   } catch {
@@ -256,26 +259,26 @@ function renderMarkdown(raw: string): string {
 // 文生图(Text2Img)
 // ====================================================
 
-// 10 档比例:对应上游 chatgpt.com 实际靠 prompt 第一行 "Make the aspect ratio X:Y , "
-// 控制画面比例。OpenAI 兼容 size 仅作占位,按宽高比就近映射到官方支持的三档。
+// 10 档比例:chatgpt.com 网页出图不接受尺寸参数,比例只能靠 prompt 首行
+// "Make the aspect ratio X:Y , " 控制。因此请求里不发 size —— 后端只放行
+// auto / 1024x1024,此前按比例发 1792x1024 / 1024x1792,10 档里有 9 档直接 400。
 interface RatioOpt {
   label: string      // 中文名:方形 / 宽屏 / 竖版 …
   ratio: string      // 比例文本:1:1 / 21:9 …
   w: number          // 宽
   h: number          // 高
-  size: string       // 发给后端的 OpenAI size
 }
 const RATIOS: readonly RatioOpt[] = [
-  { label: '方形',   ratio: '1:1',  w: 1,  h: 1,  size: '1024x1024' },
-  { label: '横屏',   ratio: '5:4',  w: 5,  h: 4,  size: '1792x1024' },
-  { label: '故事',   ratio: '9:16', w: 9,  h: 16, size: '1024x1792' },
-  { label: '超宽屏', ratio: '21:9', w: 21, h: 9,  size: '1792x1024' },
-  { label: '宽屏',   ratio: '16:9', w: 16, h: 9,  size: '1792x1024' },
-  { label: '横屏',   ratio: '4:3',  w: 4,  h: 3,  size: '1792x1024' },
-  { label: '宽幅',   ratio: '3:2',  w: 3,  h: 2,  size: '1792x1024' },
-  { label: '标准',   ratio: '4:5',  w: 4,  h: 5,  size: '1024x1792' },
-  { label: '竖版',   ratio: '3:4',  w: 3,  h: 4,  size: '1024x1792' },
-  { label: '竖版',   ratio: '2:3',  w: 2,  h: 3,  size: '1024x1792' },
+  { label: '方形',   ratio: '1:1',  w: 1,  h: 1 },
+  { label: '横屏',   ratio: '5:4',  w: 5,  h: 4 },
+  { label: '故事',   ratio: '9:16', w: 9,  h: 16 },
+  { label: '超宽屏', ratio: '21:9', w: 21, h: 9 },
+  { label: '宽屏',   ratio: '16:9', w: 16, h: 9 },
+  { label: '横屏',   ratio: '4:3',  w: 4,  h: 3 },
+  { label: '宽幅',   ratio: '3:2',  w: 3,  h: 2 },
+  { label: '标准',   ratio: '4:5',  w: 4,  h: 5 },
+  { label: '竖版',   ratio: '3:4',  w: 3,  h: 4 },
+  { label: '竖版',   ratio: '2:3',  w: 2,  h: 3 },
 ] as const
 
 // 预览小框的尺寸(按比例缩放后的 CSS px),保证所有档都落在 ≤36x36 的方格内。
@@ -312,9 +315,6 @@ function applyRatioPrefix(prompt: string, ratio: string): string {
 
 const t2iPrompt = ref('')
 const t2iRatio = ref<string>('1:1')
-const t2iSize = computed(() =>
-  RATIOS.find((r) => r.ratio === t2iRatio.value)?.size ?? '1024x1024',
-)
 const currentT2iRatio = computed<RatioOpt>(
   () => RATIOS.find((r) => r.ratio === t2iRatio.value) ?? RATIOS[0],
 )
@@ -366,7 +366,7 @@ async function sendText2Img() {
         model: selectedImageModel.value,
         prompt,
         n: t2iN.value,
-        size: t2iSize.value,
+        response_format: 'url',
         upscale: t2iUpscale.value || undefined,
       },
       t2iAbort.value.signal,
@@ -423,9 +423,6 @@ interface RefImage {
 const refImages = ref<RefImage[]>([])
 const i2iPrompt = ref('')
 const i2iRatio = ref<string>('1:1')
-const i2iSize = computed(() =>
-  RATIOS.find((r) => r.ratio === i2iRatio.value)?.size ?? '1024x1024',
-)
 const currentI2iRatio = computed<RatioOpt>(
   () => RATIOS.find((r) => r.ratio === i2iRatio.value) ?? RATIOS[0],
 )
@@ -488,7 +485,7 @@ async function sendImg2Img() {
         model: selectedImageModel.value,
         prompt: i2iPrompt.value.trim(),
         n: 1,
-        size: i2iSize.value,
+        response_format: 'url',
         reference_images: refImages.value.map((r) => r.dataUrl),
         upscale: i2iUpscale.value || undefined,
       },
@@ -804,7 +801,7 @@ watch(activeTab, (v) => {
             <el-tooltip placement="top" effect="light">
               <template #content>
                 <div class="upscale-tip">
-                  上游原生出图为 1024 或 1792 px;选择 2K/4K 会在图片加载时用本地
+                  上游原生出图尺寸由 ChatGPT 按比例自行决定(长边通常不到 2K);选择 2K/4K 会在图片加载时用本地
                   <b>Catmull-Rom 插值</b>放大并以 PNG 输出。<br>
                   <span class="upscale-tip__warn">注意:这是传统算法放大,不是 AI 超分,</span>不会补出新的纹理或毛发,只会让画面更大更平滑。4K 首次加载约 +0.5~1.5s,之后命中缓存。
                 </div>
@@ -952,7 +949,7 @@ watch(activeTab, (v) => {
             <el-tooltip placement="top" effect="light">
               <template #content>
                 <div class="upscale-tip">
-                  上游原生出图为 1024 或 1792 px;选择 2K/4K 会在图片加载时用本地
+                  上游原生出图尺寸由 ChatGPT 按比例自行决定(长边通常不到 2K);选择 2K/4K 会在图片加载时用本地
                   <b>Catmull-Rom 插值</b>放大并以 PNG 输出。<br>
                   <span class="upscale-tip__warn">注意:这是传统算法放大,不是 AI 超分,</span>不会补出新的纹理或毛发,只会让画面更大更平滑。4K 首次加载约 +0.5~1.5s,之后命中缓存。
                 </div>

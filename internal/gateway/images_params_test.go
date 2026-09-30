@@ -309,3 +309,94 @@ func TestResponseFormatNormalizedToLower(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------- 缺省 response_format(2026-09-30)
+
+// TestImageFieldsDefaultReturnsBoth 覆盖 2026-09 的客户端兼容问题:
+// 官方 GPT 图像模型不接受 response_format,缺省只回 b64_json;
+// Vercel AI SDK 对 gpt-image-* 从不发 response_format,且响应 schema 强制要求 b64_json ——
+// 此前本网关缺省只回 url,Vercel 用户的生图与改图请求全部解析失败。
+// 而 Open WebUI 与自家在线体验一直按 url 读。缺省时两者都给,两边都能跑通。
+func TestImageFieldsDefaultReturnsBoth(t *testing.T) {
+	cases := []struct {
+		rf               string
+		wantURL, wantB64 bool
+	}{
+		{"", true, true},
+		{"url", true, false},
+		{"b64_json", false, true},
+	}
+	for _, tc := range cases {
+		u, b := imageFields(tc.rf)
+		if u != tc.wantURL || b != tc.wantB64 {
+			t.Errorf("imageFields(%q) = (url=%v, b64=%v), want (%v, %v)", tc.rf, u, b, tc.wantURL, tc.wantB64)
+		}
+	}
+}
+
+func TestApplyImageDefaultsKeepsResponseFormatEmpty(t *testing.T) {
+	req := bindImg(t, `{"prompt":"cat"}`)
+	applyImageDefaults(req)
+	if req.ResponseFormat != "" {
+		t.Errorf("缺省时不能再补成 url,否则拿不到 b64_json: %q", req.ResponseFormat)
+	}
+}
+
+func newImagesCtx() (*gin.Context, *httptest.ResponseRecorder) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	c.Request.Host = "api.example.com"
+	return c, w
+}
+
+// TestBuildImageDataDefaultDegradesWithoutFailing 保证缺省模式下
+// b64_json 取字节失败只丢掉这个附加字段,url 照给 ——
+// 不能因为一个客户端没要的字段把已经扣费成功的请求变成 502。
+// 丢了什么要用响应头说出来(约定第 1 条:不静默)。
+func TestBuildImageDataDefaultDegradesWithoutFailing(t *testing.T) {
+	c, w := newImagesCtx()
+	h := &ImagesHandler{Handler: &Handler{}} // DAO 为 nil,loadImageBytes 必然失败
+
+	data, err := h.buildImageData(c, imageBatch{TaskID: "t1", FileIDs: []string{"sed:abc"}, Count: 1})
+	if err != nil {
+		t.Fatalf("缺省模式不该报错: %v", err)
+	}
+	if len(data) != 1 || !strings.HasPrefix(data[0].URL, "http://api.example.com/p/img/t1/0") {
+		t.Fatalf("url 必须照给: %#v", data)
+	}
+	if data[0].B64JSON != "" {
+		t.Error("取不到字节时不该有 b64_json")
+	}
+	if data[0].FileID != "abc" {
+		t.Errorf("FileID = %q", data[0].FileID)
+	}
+	if got := w.Header().Get("X-Gateway-Missing-Fields"); got != "b64_json" {
+		t.Errorf("降级必须用响应头说明,实际 %q", got)
+	}
+}
+
+func TestBuildImageDataExplicitB64FailsLoudly(t *testing.T) {
+	c, _ := newImagesCtx()
+	h := &ImagesHandler{Handler: &Handler{}}
+
+	if _, err := h.buildImageData(c, imageBatch{TaskID: "t1", Count: 1, Format: "b64_json"}); err == nil {
+		t.Fatal("显式要 b64_json 却取不到字节,必须报错")
+	}
+}
+
+func TestBuildImageDataURLOnlyNeverLoadsBytes(t *testing.T) {
+	c, w := newImagesCtx()
+	h := &ImagesHandler{Handler: &Handler{}}
+
+	data, err := h.buildImageData(c, imageBatch{TaskID: "t1", Count: 2, Format: "url"})
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if len(data) != 2 || data[0].URL == "" || data[1].B64JSON != "" {
+		t.Fatalf("data = %#v", data)
+	}
+	if w.Header().Get("X-Gateway-Missing-Fields") != "" {
+		t.Error("显式只要 url 时没有任何字段缺失")
+	}
+}

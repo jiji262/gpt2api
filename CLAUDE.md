@@ -8,6 +8,7 @@ Go 1.26 + Gin + MySQL + Redis,前端 Vue 3 + Element Plus。
 @docs/spec/conventions.md
 @docs/spec/pricing.md
 @docs/spec/vision.md
+@docs/spec/model-catalog.md
 
 对外协议的逐项对照表在 [docs/OPENAI_COMPAT.md](docs/OPENAI_COMPAT.md)。
 
@@ -37,5 +38,5 @@ make migrate-up    # goose up
 ## 最容易踩的三个坑
 
 1. **静默失败**:上游做不到的东西必须明确报错。见 conventions 第 1 条。
-2. **payload 形状**:改上游 payload 必须有 HAR 抓包证据,形状不对上游不报错只静默拒绝。见第 5 条。
+2. **payload 形状**:改上游 payload 必须有 HAR 抓包证据,形状不对上游不报错只静默拒绝。见第 6 条。
 3. **默认值判定**:`"tools":[]` 不等于要用工具。见第 2 条。

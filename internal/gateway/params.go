@@ -72,58 +72,73 @@ func validateChatRequestWithVision(r *ChatCompletionsRequest, vision bool) chatP
 // firstUnsupported 返回第一个"用户明确要了但上游做不到"的参数。
 // 顺序按客户端最可能踩到的先后排,让报错指向最关键的那个。
 func firstUnsupported(r *ChatCompletionsRequest) (param, why string) {
-	if rawNonEmptyArray(r.Tools) {
+	for _, check := range []func(*ChatCompletionsRequest) (string, string){
+		unsupportedTooling, unsupportedSampling, unsupportedOutputs,
+	} {
+		if p, w := check(r); p != "" {
+			return p, w
+		}
+	}
+	return "", ""
+}
+
+// unsupportedTooling:工具调用与输出格式约束。上游没有这两个通道。
+func unsupportedTooling(r *ChatCompletionsRequest) (param, why string) {
+	switch {
+	case rawNonEmptyArray(r.Tools):
 		return "tools", "上游没有工具调用通道,工具定义无法下发,模型永远不会返回 tool_calls。" +
 			"若只是想让模型输出结构化内容,请在 prompt 里描述格式并自行解析"
-	}
-	if meaningfulToolChoice(r.ToolChoice) {
+	case meaningfulToolChoice(r.ToolChoice):
 		return "tool_choice", "上游没有工具调用通道"
-	}
-	if rawNonEmptyArray(r.Functions) {
+	case rawNonEmptyArray(r.Functions):
 		return "functions", "上游没有工具调用通道(functions 是已弃用的 tools 旧写法)"
-	}
-	if rawPresent(r.FunctionCall) && !rawEquals(r.FunctionCall, `"none"`) {
+	case rawPresent(r.FunctionCall) && !rawEquals(r.FunctionCall, `"none"`):
 		return "function_call", "上游没有工具调用通道"
-	}
-	if r.ResponseFormat != nil && r.ResponseFormat.Type != "" && r.ResponseFormat.Type != "text" {
+	case r.ResponseFormat != nil && r.ResponseFormat.Type != "" && r.ResponseFormat.Type != "text":
 		return "response_format", fmt.Sprintf(
 			"上游没有 schema 约束通道,%q 无法保证输出格式。请在 prompt 里要求 JSON 并对结果做容错解析",
 			r.ResponseFormat.Type)
 	}
-	if r.N != nil && *r.N > 1 {
+	return "", ""
+}
+
+// unsupportedSampling:采样控制。上游不接受任何采样参数。
+func unsupportedSampling(r *ChatCompletionsRequest) (param, why string) {
+	switch {
+	case r.N != nil && *r.N > 1:
 		return "n", "上游一次请求只产出一条回复,n>1 做不到。请改为发多次请求"
-	}
-	if meaningfulStop(r.Stop) {
+	case meaningfulStop(r.Stop):
 		return "stop", "上游不接受停止序列,返回内容不会在指定字符串处截断"
-	}
-	if r.Logprobs != nil && *r.Logprobs {
+	case r.Logprobs != nil && *r.Logprobs:
 		return "logprobs", "上游不返回 token 概率"
-	}
-	if r.TopLogprobs != nil {
+	case r.TopLogprobs != nil:
 		return "top_logprobs", "上游不返回 token 概率"
-	}
-	if len(r.LogitBias) > 0 {
+	case len(r.LogitBias) > 0:
 		return "logit_bias", "上游不接受 token 偏置"
-	}
-	if r.PresencePenalty != nil && *r.PresencePenalty != 0 {
+	case r.PresencePenalty != nil && *r.PresencePenalty != 0:
 		return "presence_penalty", "上游不接受采样惩罚项"
-	}
-	if r.FrequencyPenalty != nil && *r.FrequencyPenalty != 0 {
+	case r.FrequencyPenalty != nil && *r.FrequencyPenalty != 0:
 		return "frequency_penalty", "上游不接受采样惩罚项"
-	}
-	if r.Seed != nil {
+	case r.Seed != nil:
 		return "seed", "上游不支持确定性采样,相同 seed 不保证相同输出"
 	}
-	if m := nonTextModality(r.Modalities); m != "" {
-		return "modalities", fmt.Sprintf("上游只产出文本,不支持 %q 模态", m)
-	}
-	if rawPresent(r.Audio) {
+	return "", ""
+}
+
+// unsupportedOutputs:非文本输出与附加产出。上游只产出纯文本。
+func unsupportedOutputs(r *ChatCompletionsRequest) (param, why string) {
+	switch {
+	case nonTextModality(r.Modalities) != "":
+		return "modalities", fmt.Sprintf("上游只产出文本,不支持 %q 模态", nonTextModality(r.Modalities))
+	case rawPresent(r.Audio):
 		return "audio", "上游不支持语音输出"
-	}
-	if rawPresent(r.Prediction) {
+	case rawPresent(r.Prediction):
 		return "prediction", "上游不支持预测式输出(Predicted Outputs)"
-	}
-	if rawPresent(r.WebSearchOptions) {
+	case rawPresent(r.Moderation):
+		// 2026-06-04 官方新增:在生成请求里附带审核评分。
+		return "moderation", "上游不提供输入/输出审核评分(响应里不会有 moderation 对象)," +
+			"也无法按审核结果拦截。请改用官方 /v1/moderations 或自建审核"
+	case rawPresent(r.WebSearchOptions):
 		return "web_search_options", "上游的联网检索由其自身策略决定,不接受外部配置"
 	}
 	return "", ""
@@ -200,6 +215,12 @@ func ignoredParams(r *ChatCompletionsRequest) []string {
 	}
 	if r.PromptCacheKey != "" {
 		add("prompt_cache_key")
+	}
+	if r.PromptCacheRetention != "" {
+		add("prompt_cache_retention")
+	}
+	if rawPresent(r.PromptCacheOptions) && !rawEquals(r.PromptCacheOptions, "{}") {
+		add("prompt_cache_options")
 	}
 	return out
 }

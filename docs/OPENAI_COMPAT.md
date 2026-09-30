@@ -12,7 +12,7 @@
 | `POST /v1/responses` | ✅ 无状态垫片 | 具名 SSE 事件,无 `[DONE]`;有状态字段明确拒绝 |
 | `GET /v1/models` | ✅ | 按 Key 白名单过滤,按 id 稳定排序 |
 | `GET /v1/models/{model}` | ✅ | |
-| `POST /v1/images/generations` | ✅ | `url` 与 `b64_json` 两种返回 |
+| `POST /v1/images/generations` | ✅ | 不传 `response_format` 时同时返回 `url` 与 `b64_json`(见下) |
 | `POST /v1/images/edits` | ✅ | 多图参考;`mask` 明确拒绝 |
 | `GET /v1/images/tasks/{id}` | ✅ 扩展 | 非官方端点,查历史任务 |
 | `GET`/`DELETE` `/v1/responses/{id}` | ⛔ 501 | 无状态垫片,不留存响应 |
@@ -43,6 +43,7 @@
 | `seed` | 上游不支持确定性采样 | — |
 | `modalities`(非 text) / `audio` | 上游只产出文本 | — |
 | `prediction` / `web_search_options` | 无对应通道 | — |
+| `moderation`(2026-06 新增) | 上游不提供审核评分,也无法按审核结果拦截 | 官方 `/v1/moderations` 或自建审核 |
 | `messages[].role` = `tool` / `function` | 依赖工具调用回填 | — |
 | `content` 里的 `input_audio` / `file` part | 无对应通道 | — |
 | `content` 里的 `image_url` part | 默认关闭,见下 | 开 `gateway.vision_enabled` |
@@ -54,6 +55,7 @@
 
 `temperature` `top_p` `reasoning_effort` `verbosity` `service_tier`
 `store` `metadata` `safety_identifier` `prompt_cache_key`
+`prompt_cache_retention` `prompt_cache_options`
 
 只在值有实际意义时才记 —— `temperature:1` 是官方默认值,不算忽略。
 
@@ -97,6 +99,32 @@
 **上游中断 / 零输出时不发 `finish_reason:"stop"`**,改为下发一条
 OpenAI 错误信封的 SSE 事件,并全额退款。半截回答不会被伪装成完整答案。
 
+## Images
+
+### `response_format`
+
+| 取值 | 返回 |
+|---|---|
+| 不传 | `url` **与** `b64_json` 都有 |
+| `url` | 只有 `url`(绝对地址,24 小时有效) |
+| `b64_json` | 只有 `b64_json` |
+
+缺省时两者都给,是因为两类客户端的期望正好相反:官方 GPT 图像模型不接受
+`response_format`、缺省只回 `b64_json`,Vercel AI SDK 对 `gpt-image-*` 从不发这个参数且
+强制要求 `b64_json`;而 Open WebUI 与大量存量调用方一直按 `url` 读。
+
+缺省模式下若读取图片字节失败,只丢掉 `b64_json`、`url` 照给,
+并用响应头 `X-Gateway-Missing-Fields: b64_json` 说明。显式要 `b64_json` 时失败则返回 502。
+
+设置了 `upscale` 时,`b64_json` 是原图,只有 `url` 是放大后的图。
+
+### 模型名
+
+`gpt-image-2` 为主模型;`gpt-image-1`、`gpt-image-1-mini`、`gpt-image-1.5`、
+`gpt-image-2.5-flare`、`gpt-image-2.5-sunburst` 都是指向同一上游通路的别名,
+初始价格与 `gpt-image-2` 相同(后台改价时需一起改,见 `docs/spec/pricing.md`)。
+网页版 2026-09-08 起出图为 Images 2.5,由上游按账号档位选择,网关无法指定变体。
+
 ## Responses API
 
 与 Chat Completions 的三处关键差异:
@@ -105,8 +133,15 @@ OpenAI 错误信封的 SSE 事件,并全额退款。半截回答不会被伪装�
 2. **没有 `[DONE]`**,终止靠 `response.completed` / `response.failed` / `response.incomplete`
 3. usage 字段名是 `input_tokens` / `output_tokens`
 
-明确拒绝的字段:`previous_response_id` `conversation` `background:true` `store:true`
+明确拒绝的字段:`prompt`(提示模板) `previous_response_id` `conversation` `background:true` `store:true`
 —— 本网关不持有服务端会话状态,假装支持只会给出错误结果。
+
+`input` 里的 `item_reference` 同理会被拒绝。**Vercel AI SDK** 的 `openai(id)` 默认走 Responses,
+且把未设置的 `store` 当成 `true`,第二轮起会把上一轮回复改写成 `item_reference` ——
+多轮对话必须设 `providerOptions: { openai: { store: false } }`。
+
+Responses 特有的 `truncation`(非 `disabled`)与 `include` 会被软忽略,
+响应里的 `truncation` 固定回显 `disabled`。
 
 ## 错误
 
@@ -139,6 +174,7 @@ OpenAI 错误信封的 SSE 事件,并全额退款。半截回答不会被伪装�
 | `Retry-After` | 429 时的确切等待秒数 |
 | `X-Gateway-Ignored-Params` | 本次被软忽略的参数清单 |
 | `X-Gateway-Ratelimit-Degraded` | 限流器降级(Redis 不可用),本次是兜底放行 |
+| `X-Gateway-Missing-Fields` | 图像缺省模式下没能填上的字段(目前只可能是 `b64_json`) |
 
 `reset` 用官方的 Go duration 风格(`"1m30s"`),不是裸秒数。
 以上全部在 CORS 的 `Access-Control-Expose-Headers` 里,浏览器端 SDK 可读。

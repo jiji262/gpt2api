@@ -51,6 +51,8 @@ type ChatCompletionsRequest struct {
 	Audio            json.RawMessage    `json:"audio,omitempty"`
 	Prediction       json.RawMessage    `json:"prediction,omitempty"`
 	WebSearchOptions json.RawMessage    `json:"web_search_options,omitempty"`
+	// Moderation 2026-06-04 官方新增:在生成请求里附带审核评分。上游不提供。
+	Moderation json.RawMessage `json:"moderation,omitempty"`
 
 	// ---- 上游做不到,但忽略无害 ----
 	Temperature       *float64          `json:"temperature,omitempty"`
@@ -63,6 +65,10 @@ type ChatCompletionsRequest struct {
 	Metadata          map[string]string `json:"metadata,omitempty"`
 	SafetyIdentifier  string            `json:"safety_identifier,omitempty"`
 	PromptCacheKey    string            `json:"prompt_cache_key,omitempty"`
+	// PromptCacheRetention 自 2025-11 存在(官方已标 deprecated);
+	// PromptCacheOptions 随 GPT-5.6(2026-07-09)引入。都只影响官方侧缓存。
+	PromptCacheRetention string          `json:"prompt_cache_retention,omitempty"`
+	PromptCacheOptions   json.RawMessage `json:"prompt_cache_options,omitempty"`
 }
 
 // StreamOptions 对应 stream_options。

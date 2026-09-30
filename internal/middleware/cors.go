@@ -37,6 +37,7 @@ var exposeHeaders = strings.Join([]string{
 	"x-ratelimit-reset-tokens",
 	"X-Gateway-Ignored-Params",
 	"X-Gateway-Ratelimit-Degraded",
+	"X-Gateway-Missing-Fields",
 }, ", ")
 
 // CORS 简易跨域中间件。

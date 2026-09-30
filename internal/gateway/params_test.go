@@ -105,6 +105,8 @@ func TestHardRejectedParams(t *testing.T) {
 		{"prediction", `"prediction":{"type":"content","content":"x"}`, "prediction"},
 		{"web_search_options", `"web_search_options":{}`, "web_search_options"},
 		{"modalities 含 audio", `"modalities":["text","audio"]`, "modalities"},
+		// 2026-06-04 官方新增:在生成请求里要审核评分。上游不提供,此前被静默丢弃。
+		{"moderation 对象", `"moderation":{"model":"omni-moderation-latest"}`, "moderation"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,6 +164,8 @@ func TestDefaultValuesAreNotRejected(t *testing.T) {
 		`"user":"u-1"`,
 		`"service_tier":"auto"`,
 		`"stream_options":{"include_usage":true}`,
+		`"moderation":null`,
+		`"prompt_cache_options":{}`,
 	}
 	for _, extra := range benign {
 		t.Run(extra, func(t *testing.T) {
@@ -174,13 +178,17 @@ func TestDefaultValuesAreNotRejected(t *testing.T) {
 }
 
 func TestSoftIgnoredParamsAreReported(t *testing.T) {
-	req := bind(t, "{"+baseReq+`,"temperature":0.3,"top_p":0.9,"store":true,"service_tier":"flex"}`)
+	// prompt_cache_retention 自 2025-11 就存在、一直被静默丢弃;
+	// prompt_cache_options 随 GPT-5.6(2026-07-09)引入。两者只影响官方侧缓存,无害。
+	req := bind(t, "{"+baseReq+`,"temperature":0.3,"top_p":0.9,"store":true,"service_tier":"flex",`+
+		`"prompt_cache_retention":"24h","prompt_cache_options":{"ttl":"30m"}}`)
 	v := validateChatRequest(req)
 	if v.RejectParam != "" {
 		t.Fatalf("软忽略参数不应被拒: %q", v.RejectParam)
 	}
 	got := strings.Join(v.Ignored, ",")
-	for _, want := range []string{"temperature", "top_p", "store", "service_tier"} {
+	for _, want := range []string{"temperature", "top_p", "store", "service_tier",
+		"prompt_cache_retention", "prompt_cache_options"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("Ignored 缺 %q,实际 %v", want, v.Ignored)
 		}

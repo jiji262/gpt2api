@@ -240,6 +240,8 @@ export interface PlayImageRequest {
   prompt: string
   n?: number
   size?: string
+  // 缺省时后端同时返回 url 与 b64_json(对齐官方 GPT 图像模型);只要 url 时显式传,省掉几 MB 的 base64
+  response_format?: 'url' | 'b64_json'
   reference_images?: string[] // base64 data:image/png;base64,... 支持多张参考图
   // 本地 Catmull-Rom 高清放大档位:"" 原图 / "2k" 长边 2560 / "4k" 长边 3840。
   // 服务端仅保存标记,放大在图片代理 URL 首次被请求时做,PNG 输出并进程内缓存。

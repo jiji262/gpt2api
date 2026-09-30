@@ -92,7 +92,17 @@ func (h *Handler) upstreamTimeout() time.Duration {
 // 的空 system message 静默拒绝 —— 表现出来就是"没输出"。
 //
 // 真源是 models.upstream_model_slug 这一列,本表只在该列仍是裸品牌名时兜底。
-// 新增条目前必须有 HAR 抓包实证,不要凭猜测往里加。
+// 新增或修改条目必须有本项目的 HAR 抓包实证,不要凭猜测改。
+//
+// ⚠ 2026-09-30 已知:gpt-5-3 是 GPT-5.3 代的默认 slug(2026-04 列表里它与
+// gpt-5-3-instant 是两个不同条目,具体对应哪个产品未经证实)。GPT-5.3 Instant
+// 官方约 2026-08-05 退役;2026-09 第三方抓取的 /backend-api/models 里已没有 gpt-5-3。
+// 刻意**没有**换成别的值:候选的 auto 只在图像通路有本项目 HAR,付费号文本通路
+// 未验证(2026-09 付费号的模型列表里没有 auto);gpt-5-6 只有第三方证据。
+// 拿一个未验证的值换另一个未验证的值,不比现状更可靠 —— OpenAI 会把退役模型的
+// 会话自动迁到继任者,gpt-5-3 仍可能被上游接受。
+// 实测失败时不要改这里,直接在后台把 gpt-5 行的 upstream_model_slug 改成抓包值,
+// 验证步骤见 docs/spec/model-catalog.md。
 var upstreamSlugFallbacks = map[string]string{
 	// HAR 抓包(2026-04,paid 账号,Edge 143)实证
 	"gpt-5": "gpt-5-3",
@@ -382,15 +392,7 @@ func (h *Handler) runChat(c *gin.Context, ak *apikey.APIKey, req *ChatCompletion
 	if upstreamModel == "" {
 		upstreamModel = "auto"
 	}
-	// Model slug 兜底映射:chatgpt.com 后端识别的是"灰度构建版本号",不是
-	// 通用品牌名。HAR 抓包(2026-04 paid 账号)显示浏览器实际发送的 slug:
-	//   品牌名 "GPT-5"   →  真实 slug "gpt-5-3"
-	//   品牌名 "GPT-5 Thinking" → "gpt-5-t-3" (待证实)
-	// 直接发裸的 "gpt-5" 会被上游识别为非标准客户端,下发一条
-	// is_visually_hidden_from_conversation=true 的空 system message(silent
-	// rejection)。这里做一次自动改写,避免运维每次灰度版本号变动都要改表。
-	// 管理员若在 models.upstream_model_slug 直接填了带版本号的 slug(如
-	// "gpt-5-3"),本映射是 no-op。
+	// 品牌名 → 灰度 slug 的兜底映射,规则与现状见 upstreamSlugFallbacks。
 	upstreamModel = resolveUpstreamSlug(upstreamModel)
 
 	// 对齐 Python 参考实现(gen_image.py,已验证可用)的真实顺序:
@@ -842,8 +844,8 @@ func emptyReplyMessage(freeAccount, silentlyRejected bool) string {
 		return "上游检测到当前账号为免费版(chatgpt-freeaccount),已静默拒绝本次请求。" +
 			"请联系管理员更换 ChatGPT Plus / Team 账号后再试。"
 	case silentlyRejected:
-		return "上游已接受请求但静默终止对话(常见于账号被限流或触发内容审核)," +
-			"请稍后重试,若仍失败请更换模型或账号。"
+		return "上游已接受请求但静默终止对话(可能原因:账号被限流、触发内容审核," +
+			"或所选模型已在上游下线),请稍后重试;若仍失败请更换模型或账号。"
 	case freeAccount:
 		return "当前账号为 ChatGPT 免费版,上游未产出内容。请更换 Plus/Team 账号后再试。"
 	default:

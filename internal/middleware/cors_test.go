@@ -164,3 +164,13 @@ func TestRecoverKeepsInternalShapeOutsideV1(t *testing.T) {
 		t.Errorf("管理端应保持内部信封: %s", w.Body.String())
 	}
 }
+
+// TestMissingFieldsHeaderIsExposed 覆盖审查发现:图像缺省模式降级时用
+// X-Gateway-Missing-Fields 说明丢了什么,但它不在 Expose-Headers 里,
+// 浏览器里跑的客户端读不到 —— "不静默"的保证在浏览器侧失效。
+func TestMissingFieldsHeaderIsExposed(t *testing.T) {
+	w := preflight([]string{"*"}, "https://app.example.com", "")
+	if got := w.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, "X-Gateway-Missing-Fields") {
+		t.Errorf("Expose-Headers 缺 X-Gateway-Missing-Fields: %q", got)
+	}
+}

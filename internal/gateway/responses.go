@@ -47,9 +47,22 @@ type ResponsesRequest struct {
 	Tools           json.RawMessage   `json:"tools,omitempty"`
 	ToolChoice      json.RawMessage   `json:"tool_choice,omitempty"`
 	Include         []string          `json:"include,omitempty"`
-	Truncation      string            `json:"truncation,omitempty"`
+
+	// 与 chat 同名的参数原样转交,由同一套校验判定(两个端点口径必须一致)。
+	// 漏声明任何一个都会被 ShouldBindJSON 静默丢弃,违反"做不到就明确报错"。
+	TopLogprobs          *int            `json:"top_logprobs,omitempty"`
+	ServiceTier          string          `json:"service_tier,omitempty"`
+	SafetyIdentifier     string          `json:"safety_identifier,omitempty"`
+	User                 string          `json:"user,omitempty"`
+	Moderation           json.RawMessage `json:"moderation,omitempty"`
+	PromptCacheKey       string          `json:"prompt_cache_key,omitempty"`
+	PromptCacheRetention string          `json:"prompt_cache_retention,omitempty"`
+	PromptCacheOptions   json.RawMessage `json:"prompt_cache_options,omitempty"`
+	Truncation           string          `json:"truncation,omitempty"`
 
 	// ---- 需要服务端状态,本网关一律拒绝 ----
+	// Prompt 是官方存储的可复用提示模板(按 id 引用),本网关没有模板存储。
+	Prompt             json.RawMessage `json:"prompt,omitempty"`
 	PreviousResponseID string          `json:"previous_response_id,omitempty"`
 	Conversation       json.RawMessage `json:"conversation,omitempty"`
 	Background         *bool           `json:"background,omitempty"`
@@ -111,17 +124,8 @@ func responsesIgnored(r *ResponsesRequest) []string {
 // translateResponsesRequest 把 Responses 请求翻成等价的 Chat 请求。
 // 返回非空 param 表示该字段做不到,需要明确拒绝。
 func translateResponsesRequest(r *ResponsesRequest) (*ChatCompletionsRequest, string, string) {
-	if r.PreviousResponseID != "" {
-		return nil, "previous_response_id", "本网关不持有服务端会话状态,请把完整对话历史放进 input"
-	}
-	if rawPresent(r.Conversation) {
-		return nil, "conversation", "本网关不持有服务端会话状态"
-	}
-	if r.Background != nil && *r.Background {
-		return nil, "background", "本网关不支持后台异步任务,请用 stream 或同步等待"
-	}
-	if r.Store != nil && *r.Store {
-		return nil, "store", "本网关不留存响应,无法按 id 回查"
+	if p, why := rejectStatefulFields(r); p != "" {
+		return nil, p, why
 	}
 
 	msgs, err := responsesInputToMessages(r.Input)
@@ -139,16 +143,8 @@ func translateResponsesRequest(r *ResponsesRequest) (*ChatCompletionsRequest, st
 		return nil, "input", "不能为空"
 	}
 
-	out := &ChatCompletionsRequest{
-		Model:       r.Model,
-		Messages:    msgs,
-		Stream:      r.Stream,
-		Temperature: r.Temperature,
-		TopP:        r.TopP,
-		Metadata:    r.Metadata,
-		Tools:       r.Tools,
-		ToolChoice:  r.ToolChoice,
-	}
+	out := sharedChatFields(r)
+	out.Messages = msgs
 	if r.MaxOutputTokens != nil {
 		out.MaxTokens = *r.MaxOutputTokens
 	}
@@ -167,11 +163,81 @@ func translateResponsesRequest(r *ResponsesRequest) (*ChatCompletionsRequest, st
 	return out, "", ""
 }
 
+// rejectStatefulFields 拒绝依赖服务端状态的字段。本网关不留存任何东西,
+// 假装支持只会给出错误结果。
+func rejectStatefulFields(r *ResponsesRequest) (param, why string) {
+	switch {
+	case rawPresent(r.Prompt):
+		return "prompt", "本网关没有提示模板存储,无法按 id 展开模板。请把模板内容直接写进 instructions / input"
+	case r.PreviousResponseID != "":
+		return "previous_response_id", "本网关不持有服务端会话状态,请把完整对话历史放进 input"
+	case rawPresent(r.Conversation):
+		return "conversation", "本网关不持有服务端会话状态"
+	case r.Background != nil && *r.Background:
+		return "background", "本网关不支持后台异步任务,请用 stream 或同步等待"
+	case r.Store != nil && *r.Store:
+		return "store", "本网关不留存响应,无法按 id 回查"
+	}
+	return "", ""
+}
+
+// sharedChatFields 把与 chat 同名的字段原样拷过去,交给同一套校验判定。
+// 这里漏拷一个,那个字段在 Responses 端就会被静默丢弃。
+func sharedChatFields(r *ResponsesRequest) *ChatCompletionsRequest {
+	return &ChatCompletionsRequest{
+		Model:       r.Model,
+		Stream:      r.Stream,
+		Temperature: r.Temperature,
+		TopP:        r.TopP,
+		Metadata:    r.Metadata,
+		Tools:       r.Tools,
+		ToolChoice:  r.ToolChoice,
+
+		TopLogprobs:          r.TopLogprobs,
+		ServiceTier:          r.ServiceTier,
+		SafetyIdentifier:     r.SafetyIdentifier,
+		User:                 r.User,
+		Moderation:           r.Moderation,
+		PromptCacheKey:       r.PromptCacheKey,
+		PromptCacheRetention: r.PromptCacheRetention,
+		PromptCacheOptions:   r.PromptCacheOptions,
+	}
+}
+
 // responsesInputItem 是 input 数组里的一项。
 type responsesInputItem struct {
 	Type    string          `json:"type"`
+	ID      string          `json:"id"`
 	Role    string          `json:"role"`
 	Content json.RawMessage `json:"content"`
+}
+
+// checkInputItemType 拒绝上游做不到的 input item 类型。
+func checkInputItemType(it responsesInputItem) error {
+	// item_reference 单独给出可操作的提示:Vercel AI SDK 的 openai(id) 默认走
+	// Responses,且把未设置的 store 当成 true,第二轮起会把上一轮回复改写成
+	// item_reference。不说清楚,"第一轮能用、第二轮必挂"根本无从排查。
+	if it.isItemReference() {
+		return fmt.Errorf("暂不支持 \"item_reference\" 类型的 input item:" +
+			"本网关不留存响应,无法按 id 取回上一轮内容。请让客户端回传完整的 assistant 文本" +
+			"(Vercel AI SDK:providerOptions.openai.store=false)")
+	}
+	// 非 message 的 item(function_call / reasoning / file_search_call ...)
+	// 依赖上游没有的能力,交由 chat 校验层统一拒绝会更晦涩,这里直接说清楚。
+	if it.Type != "" && it.Type != "message" {
+		return fmt.Errorf("暂不支持 %q 类型的 input item,上游只接受纯文本消息", it.Type)
+	}
+	return nil
+}
+
+// isItemReference 判断是不是 item_reference。openai-python 的 ItemReference
+// 里 type 是可选的,裸 {"id":"msg_x"} 也是它 —— 漏判会被当成一条空的 user 消息,
+// 上一轮内容悄悄丢失。
+func (it responsesInputItem) isItemReference() bool {
+	if it.Type == "item_reference" {
+		return true
+	}
+	return it.Type == "" && it.ID != "" && it.Role == "" && !rawPresent(it.Content)
 }
 
 // responsesInputToMessages 把 input 归一成 chat messages。
@@ -198,10 +264,8 @@ func responsesInputToMessages(raw json.RawMessage) ([]RequestMessage, error) {
 	}
 	out := make([]RequestMessage, 0, len(items))
 	for _, it := range items {
-		// 非 message 的 item(function_call / reasoning / file_search_call ...)
-		// 依赖上游没有的能力,交由 chat 校验层统一拒绝会更晦涩,这里直接说清楚。
-		if it.Type != "" && it.Type != "message" {
-			return nil, fmt.Errorf("暂不支持 %q 类型的 input item,上游只接受纯文本消息", it.Type)
+		if err := checkInputItemType(it); err != nil {
+			return nil, err
 		}
 		// content 可能是字符串,也可能是 Responses 特有的 part 数组
 		// (input_text / output_text,而不是 chat 的 text)。

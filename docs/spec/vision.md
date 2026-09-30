@@ -58,8 +58,8 @@ curl -sS $BASE/v1/chat/completions \
 
 - 单张 ≤ 20MB,单次请求 ≤ 4 张(与图生图路径一致)
 - 支持 `data:image/...;base64,...` 与 `http(s)://`
-- 远程 URL 用独立的 `http.DefaultClient` 拉取:这是"按调用方给的 URL 取图",
-  不带任何账号凭据、不走账号代理
+- 远程 URL 走 `pkg/safefetch` 拉取:这是"按调用方给的 URL 取图",
+  不带任何账号凭据、不走账号代理,并在拨号层拦截内网地址(见 conventions「拉取用户提供的 URL」)
 - 任何一张图失败都整体报错,不做"少一张图继续"的降级 ——
   少一张图的回答是错的回答
 

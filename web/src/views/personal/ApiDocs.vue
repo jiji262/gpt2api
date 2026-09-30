@@ -183,7 +183,10 @@ onMounted(async () => {
       ? m.items
       : m.items.filter((x) => x.type !== 'chat')
     const firstChat = m.items.find((x) => x.type === 'chat')
-    const firstImage = m.items.find((x) => x.type === 'image')
+    // 优先 gpt-image-2:模型列表按 id 排序,旧种子 gpt-image-1(别名)id 更小会排在前面。
+    const firstImage =
+      m.items.find((x) => x.type === 'image' && x.slug === 'gpt-image-2') ??
+      m.items.find((x) => x.type === 'image')
     if (firstChat) selectedChatModel.value = firstChat.slug
     if (firstImage) selectedImageModel.value = firstImage.slug
   } catch {
